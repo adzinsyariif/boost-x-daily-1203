@@ -1,70 +1,81 @@
-// Entry program for the make.fun boost bounty boost-x-daily-20261202-0600.
+// make.fun boost entry: boost-x-daily-20261202-0600.
 //
-// The entry itself is the four X posts listed in POSTS.json at the repo root:
-// each one quotes a different recent @makefunai post. This program's only job
-// is to hand that list to the grader: it reads POSTS.json from the bot
-// directory and writes it into the output directory, then exits 0.
+// The graded artifact is the list of X post addresses in POSTS.json.
+// This program validates that list, normalizes every address to its
+// canonical https://x.com/<handle>/status/<id> form, and copies the
+// result into the grader's output directory.
 //
-// Outside the grader's container the two directories come from the
-// environment:
-//   MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+// Directories come from the harness environment, with the container
+// defaults as fallback:
+//   MAKEFUN_BOT_DIR     where POSTS.json lives   (default /bot)
+//   MAKEFUN_OUTPUT_DIR  where the answer goes    (default /output)
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const botDir =
-  process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const outputDir =
-  process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const botDir = process.env.MAKEFUN_BOT_DIR ?? '/bot';
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-function fail(message: string): never {
-  console.error(`POSTS.json: ${message}`);
+function die(reason: string): never {
+  console.error(`boost entry: ${reason}`);
   process.exit(1);
 }
 
-// X share links arrive with tracking suffixes (?a=...&s=20). Parse each
-// address properly and hand in the canonical form, so the list the house
-// reads is exactly https://x.com/<handle>/status/<id> for every post.
-function canonicalPostAddress(
-  value: unknown,
-): string {
-  if (typeof value !== 'string') fail(`post address is not a string: ${String(value)}`);
-  let url: URL;
+// Share links carry tracking parameters; the house wants the bare
+// address. Parse with the URL parser rather than string surgery so a
+// malformed address fails here instead of scoring zero silently.
+function normalizeAddress(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    die(`post address must be a non-empty string, got: ${String(raw)}`);
+  }
+  let parsed: URL;
   try {
-    url = new URL(value);
+    parsed = new URL(raw);
   } catch {
-    fail(`not a URL: ${value}`);
+    die(`not a URL: ${raw}`);
   }
-  const match = /^\/([^/]+)\/status\/(\d+)$/.exec(url.pathname);
-  if (url.protocol !== 'https:' || (url.hostname !== 'x.com' && url.hostname !== 'twitter.com') || !match) {
-    fail(`not an X post address: ${value}`);
+  const hostOk = parsed.hostname === 'x.com' || parsed.hostname === 'twitter.com';
+  const parts = parsed.pathname.split('/').filter(Boolean);
+  if (parsed.protocol !== 'https:' || !hostOk || parts.length !== 3 || parts[1] !== 'status' || !/^\d+$/.test(parts[2])) {
+    die(`not an X post address: ${raw}`);
   }
-  return `https://x.com/${match[1]}/status/${match[2]}`;
+  return `https://x.com/${parts[0]}/status/${parts[2]}`;
 }
 
-function readPosts(dir: string): string[] {
-  const raw = readFileSync(join(dir, 'POSTS.json'), 'utf8');
-  let parsed: unknown;
+function loadPosts(dir: string): string[] {
+  let text: string;
   try {
-    parsed = JSON.parse(raw);
+    text = readFileSync(join(dir, 'POSTS.json'), 'utf8');
   } catch {
-    fail('not valid JSON');
+    die(`POSTS.json not found in ${dir}`);
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    fail('must be a JSON object with a "posts" array');
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    die('POSTS.json is not valid JSON');
   }
-  const posts = (parsed as { posts?: unknown }).posts;
-  if (!Array.isArray(posts) || posts.length === 0 || posts.length > 4) {
-    fail('"posts" must name between 1 and 4 post addresses');
+  const list = (data as { posts?: unknown } | null)?.posts;
+  if (!Array.isArray(list) || list.length < 1 || list.length > 4) {
+    die('POSTS.json must hold a "posts" array of 1 to 4 addresses');
   }
-  const canonical = posts.map(canonicalPostAddress);
-  if (new Set(canonical).size !== canonical.length) {
-    fail('the same post is named twice');
+  const normalized = list.map(normalizeAddress);
+  // The house refuses a post by make.fun's own account, and one post
+  // per pool post: catch both here, where the message can say which.
+  for (const address of normalized) {
+    if (address.startsWith('https://x.com/makefunai/')) {
+      die(`post by make.fun's own account cannot be entered: ${address}`);
+    }
   }
-  return canonical;
+  const seen = new Set<string>();
+  for (const address of normalized) {
+    if (seen.has(address)) die(`POSTS.json names the same post twice: ${address}`);
+    seen.add(address);
+  }
+  return normalized;
 }
 
-const posts = readPosts(botDir);
+const posts = loadPosts(botDir);
 mkdirSync(outputDir, { recursive: true });
-writeFileSync(join(outputDir, 'POSTS.json'), JSON.stringify({ posts }), 'utf8');
-console.log(`handed in ${posts.length} post addresses`);
+writeFileSync(join(outputDir, 'POSTS.json'), JSON.stringify({ posts }) + '\n', 'utf8');
+console.log(`boost entry: handed in ${posts.length} post addresses`);

@@ -25,7 +25,9 @@ function fail(message: string): never {
 // X share links arrive with tracking suffixes (?a=...&s=20). Parse each
 // address properly and hand in the canonical form, so the list the house
 // reads is exactly https://x.com/<handle>/status/<id> for every post.
-function canonicalPostAddress(value: unknown): string {
+function canonicalPostAddress(
+  value: unknown,
+): string {
   if (typeof value !== 'string') fail(`post address is not a string: ${String(value)}`);
   let url: URL;
   try {
